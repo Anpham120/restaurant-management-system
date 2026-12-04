@@ -49,6 +49,6 @@ patches:
           parameters: {archive_timeout: "60s"}
 images:
   - name: ghcr.io/anpham120/rms-app
-    newTag: 42a77dac140c12dc78c8e82a374aa8d4005f0f76
+    newTag: 09fcc9243612ec56747c929497e7b4ed58d211d8
   - name: ghcr.io/anpham120/rms-web
-    newTag: 42a77dac140c12dc78c8e82a374aa8d4005f0f76
+    newTag: 09fcc9243612ec56747c929497e7b4ed58d211d8
