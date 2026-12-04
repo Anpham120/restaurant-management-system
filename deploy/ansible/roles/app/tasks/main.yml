@@ -1,0 +1,62 @@
+# Thứ tự quan trọng: database phải có dữ liệu TRƯỚC khi app chạy (profile prod không tạo baseline Flyway trên DB trống),
+# nên dựng Cluster và nạp dữ liệu rồi mới giao cho Argo CD.
+- name: Script lọc manifest
+  ansible.builtin.copy: {src: manifests.py, dest: /usr/local/sbin/rms-manifests.py, mode: "0755"}
+
+- name: Namespace, secret và database production
+  ansible.builtin.shell: |
+    set -o pipefail
+    k3s kubectl kustomize --load-restrictor LoadRestrictionsNone {{ repo_dir }}/deploy/k8s/overlays/prod-single \
+      | python3 /usr/local/sbin/rms-manifests.py {{ item }} | k3s kubectl apply -f -
+  args: {executable: /bin/bash}
+  loop: [Namespace, "SealedSecret,ConfigMap,ObjectStore,NetworkPolicy", Cluster]
+  register: r
+  changed_when: "'created' in r.stdout or 'configured' in r.stdout"
+  until: r.rc == 0
+  retries: 5
+  delay: 10
+
+- name: Sealed Secrets đã giải mã được
+  ansible.builtin.command: k3s kubectl -n rms-prod get secret ghcr-pull rms-app-secrets rms-backup-s3 rms-db-api rms-db-sepay -o name
+  register: r
+  until: r.rc == 0
+  retries: 30
+  delay: 5
+  changed_when: false
+
+- name: Database sẵn sàng
+  ansible.builtin.command: k3s kubectl -n rms-prod wait --for=condition=Ready cluster.postgresql.cnpg.io/rms-db --timeout=30s
+  register: r
+  until: r.rc == 0
+  retries: 30
+  delay: 5
+  changed_when: false
+
+- name: Pod primary
+  ansible.builtin.command: k3s kubectl -n rms-prod get pod -l cnpg.io/cluster=rms-db,cnpg.io/instanceRole=primary -o jsonpath={.items[0].metadata.name}
+  register: pod
+  changed_when: false
+
+- name: Database đã có dữ liệu chưa (bảng lịch sử Flyway)
+  ansible.builtin.command: >-
+    k3s kubectl -n rms-prod exec {{ pod.stdout }} -c postgres -- psql -U postgres -d restaurant_core -Atc
+    "select to_regclass('public.flyway_schema_history') is not null"
+  register: has_data
+  changed_when: false
+
+# Cùng cách với scripts/backup/restore-db.sh: một transaction, lỗi thì không đổi gì
+- name: Nạp dữ liệu từ gói sao lưu (chỉ khi database còn trống)
+  ansible.builtin.shell: |
+    set -o pipefail
+    { echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+      k3s kubectl -n rms-prod exec -i {{ pod.stdout }} -c postgres -- pg_restore -f - < {{ restore_dir }}/db/restaurant_core.dump; } \
+      | k3s kubectl -n rms-prod exec -i {{ pod.stdout }} -c postgres -- \
+          psql -q -U postgres -d restaurant_core -v ON_ERROR_STOP=1 --single-transaction >/dev/null
+  args: {executable: /bin/bash}
+  when: has_data.stdout == 'f'
+  changed_when: true
+
+- name: Dự án và ứng dụng Argo CD
+  ansible.builtin.command: k3s kubectl apply -f {{ repo_dir }}/deploy/k8s/argocd-single/
+  register: r
+  changed_when: "'created' in r.stdout or 'configured' in r.stdout"

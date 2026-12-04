@@ -1,0 +1,37 @@
+# Biến chung. Ghi đè bằng -e hoặc host_vars.
+repo_url: https://github.com/Anpham120/restaurant-management-system.git
+repo_branch: main
+repo_dir: /home/coder/rms-deploy
+backup_dir: /home/coder/rms-backups
+
+domain_base: atlasplatform12.tech
+domains: ["rms.{{ domain_base }}", "argocd.{{ domain_base }}", "grafana.{{ domain_base }}", "jenkins.{{ domain_base }}"]
+
+# Thư mục (trên máy chạy ansible) chứa rms-bundle-*.tar.gz.enc và file khóa giải mã
+bundle_dir: "{{ playbook_dir }}/bundles"
+bundle_key_file: "{{ bundle_dir }}/offsite.key"
+
+# Địa chỉ nội bộ cố định (card ảo rms0): không phụ thuộc IP công khai, dùng trong overlays/prod-single và nginx/single
+internal_ip: 10.10.1.1
+# Máy mới đặt tên tùy ý. Máy đã có k3s phải giữ tên node cũ (đổi tên = node mới): máy 2 dùng may2-mgmt
+k3s_node_name: rms-single
+# uid cố định: docker-compose.override.yml của Jenkins ghi /run/user/1002/docker.sock
+ci_uid: 1002
+
+# Vùng đệm RAM (role memory)
+swap_size_mb: 4096
+zram_size_mb: 2048
+
+k3s_version: v1.37.2+k3s1
+helm_version: v4.3.2
+kubeseal_version: 0.41.2
+rollouts_plugin_version: v1.10.2
+
+# Đúng phiên bản chart đang chạy (helm ls -A trên 2 máy, 03/12/2026)
+helm_charts:
+  - {name: sealed-secrets, ns: kube-system, repo: "https://bitnami.github.io/sealed-secrets", chart: sealed-secrets, version: 2.22.0, values: sealed-secrets-values.yaml}
+  - {name: argo-rollouts, ns: argo-rollouts, repo: "https://argoproj.github.io/argo-helm", chart: argo-rollouts, version: 2.43.12, values: argo-rollouts-values.yaml}
+  - {name: cnpg, ns: cnpg-system, repo: "https://cloudnative-pg.github.io/charts", chart: cloudnative-pg, version: 0.29.2, values: cloudnative-pg-values.yaml}
+  - {name: cert-manager, ns: cert-manager, repo: "https://charts.jetstack.io", chart: cert-manager, version: v1.21.3, values: cert-manager-values.yaml}
+  - {name: argocd, ns: argocd, repo: "https://argoproj.github.io/argo-helm", chart: argo-cd, version: 10.18.1, values: argocd-values.yaml}
+  - {name: alloy, ns: observability, repo: "https://grafana.github.io/helm-charts", chart: alloy, version: 1.15.0, values: alloy-values.yaml}

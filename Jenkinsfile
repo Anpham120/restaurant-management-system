@@ -122,6 +122,8 @@ pipeline {
                 stage('Test backend') {
                     steps {
                         sh '''
+                            # 1 máy (RMS_TEST_TUAN_TU=1, deploy/jenkins/docker-compose.single.yml): chờ tới lượt, không chạy cùng lúc
+                            if [ "${RMS_TEST_TUAN_TU:-0}" = 1 ]; then exec 9>/tmp/rms-test.lock; flock 9; fi
                             # Volume cache Maven mới tạo thuộc root, đổi quyền để user Jenkins ghi được
                             docker run --rm -v rms-m2-cache:/m2 alpine:3.20 chown "$(id -u):$(id -g)" /m2
                             # clean: xóa target/ của lần trước trong workspace, để báo cáo test không còn file của lớp test đã đổi
@@ -157,6 +159,8 @@ pipeline {
                 stage('Test frontend') {
                     steps {
                         sh '''
+                            # 1 máy (RMS_TEST_TUAN_TU=1, deploy/jenkins/docker-compose.single.yml): chờ tới lượt, không chạy cùng lúc
+                            if [ "${RMS_TEST_TUAN_TU:-0}" = 1 ]; then exec 9>/tmp/rms-test.lock; flock 9; fi
                             docker run --rm --cpus=2 --cpu-shares=512 --memory=1536m --volumes-from "$JENKINS_CONTAINER" -w "$WORKSPACE/frontend" \
                               --user "$(id -u):$(id -g)" -e HOME=/tmp \
                               node:22-alpine \
@@ -169,7 +173,11 @@ pipeline {
                 stage('Quét bảo mật mã nguồn') {
                     steps {
                         // Trivy: thư viện Maven/npm có lỗ hổng HIGH/CRITICAL đã có bản vá, hoặc secret lộ trong mã
-                        sh 'scripts/ci/security-scan.sh fs'
+                        sh '''
+                            # 1 máy (RMS_TEST_TUAN_TU=1, deploy/jenkins/docker-compose.single.yml): chờ tới lượt, không chạy cùng lúc
+                            if [ "${RMS_TEST_TUAN_TU:-0}" = 1 ]; then exec 9>/tmp/rms-test.lock; flock 9; fi
+                            scripts/ci/security-scan.sh fs
+                        '''
                     }
                     post { failure { script { ghiBuocLoi() } } }
                 }

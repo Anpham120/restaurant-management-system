@@ -1,0 +1,22 @@
+# staging khi chạy 1 máy: nhánh develop, cùng cụm với Argo CD.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: rms-staging
+  namespace: argocd
+spec:
+  project: rms
+  source:
+    repoURL: https://github.com/Anpham120/restaurant-management-system.git
+    targetRevision: develop
+    path: deploy/k8s/overlays/staging-single
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: rms-staging
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff: {duration: 10s, factor: 2, maxDuration: 3m}

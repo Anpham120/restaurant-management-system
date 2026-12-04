@@ -1,0 +1,32 @@
+- name: Thư mục SeaweedFS
+  ansible.builtin.file: {path: /opt/seaweedfs, state: directory, mode: "0755"}
+
+- name: compose.yaml
+  ansible.builtin.copy: {src: "{{ repo_dir }}/deploy/seaweedfs/compose.yaml", dest: /opt/seaweedfs/compose.yaml, remote_src: true, mode: "0644"}
+
+# Container chạy uid 1000. Khóa này khớp với SealedSecret rms-backup-s3 trong Git
+- name: Khóa S3 (không ghi đè khóa đang có)
+  ansible.builtin.copy: {src: "{{ restore_dir }}/seaweedfs/s3.json", dest: /opt/seaweedfs/s3.json, remote_src: true, owner: "1000", group: "1000", mode: "0400", force: false}
+  no_log: true
+
+- name: Chạy SeaweedFS
+  ansible.builtin.command: {cmd: docker compose up -d, chdir: /opt/seaweedfs}
+  register: r
+  changed_when: "'Started' in r.stderr or 'Created' in r.stderr"
+
+- name: Chờ cổng S3
+  ansible.builtin.wait_for: {host: 127.0.0.1, port: 8333, timeout: 90}
+
+- name: Bucket sao lưu
+  ansible.builtin.shell: |
+    set -o pipefail
+    for i in $(seq 1 20); do
+      out=$(echo s3.bucket.list | docker exec -i seaweedfs weed shell 2>/dev/null) && break
+      sleep 3
+    done
+    grep -q rms-pg-backups <<<"$out" && exit 0
+    echo 's3.bucket.create -name rms-pg-backups' | docker exec -i seaweedfs weed shell >/dev/null
+    echo created
+  args: {executable: /bin/bash}
+  register: r
+  changed_when: "'created' in r.stdout"

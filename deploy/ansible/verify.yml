@@ -1,0 +1,55 @@
+# Kiểm tra hệ thống sau khi dựng, không phụ thuộc DNS (gọi thẳng 127.0.0.1 với đúng tên miền). Chỉ đọc.
+- name: Kiểm tra
+  hosts: rms
+  become: true
+  gather_facts: false
+  environment: {KUBECONFIG: /etc/rancher/k3s/k3s.yaml}
+  tasks:
+    - name: Argo CD đã đồng bộ, Healthy
+      ansible.builtin.command: "k3s kubectl -n argocd get application {{ item }} -o jsonpath={.status.sync.status}/{.status.health.status}"
+      loop: [rms-prod, rms-staging]
+      register: r
+      changed_when: false
+      until: r.stdout == 'Synced/Healthy'
+      retries: 60
+      delay: 15
+
+    - name: Database production có dữ liệu
+      ansible.builtin.shell: |
+        set -o pipefail
+        pod=$(k3s kubectl -n rms-prod get pod -l cnpg.io/cluster=rms-db,cnpg.io/instanceRole=primary -o name)
+        k3s kubectl -n rms-prod exec "$pod" -c postgres -- psql -U postgres -d restaurant_core -Atc \
+          "select count(*) from flyway_schema_history where success"
+      args: {executable: /bin/bash}
+      register: r
+      changed_when: false
+      failed_when: r.stdout | int < 1
+
+    - name: Trang web và công cụ trả lời qua nginx
+      ansible.builtin.command: >-
+        curl -sk -o /dev/null -w %{http_code} --max-time 20 --resolve {{ item.host }}:443:127.0.0.1 https://{{ item.host }}{{ item.path }}
+      loop:
+        - {host: "rms.{{ domain_base }}", path: /actuator/health}
+        - {host: "rms.{{ domain_base }}", path: /}
+        - {host: "argocd.{{ domain_base }}", path: /healthz}
+        - {host: "grafana.{{ domain_base }}", path: /api/health}
+        - {host: "jenkins.{{ domain_base }}", path: /login}
+      register: r
+      changed_when: false
+      until: r.stdout == '200'
+      retries: 20
+      delay: 10
+
+    - name: Sao lưu WAL lên SeaweedFS đang chạy
+      ansible.builtin.command: >-
+        k3s kubectl -n rms-prod get cluster.postgresql.cnpg.io rms-db
+        -o jsonpath={.status.conditions[?(@.type=="ContinuousArchiving")].status}
+      register: r
+      changed_when: false
+      until: r.stdout == 'True'
+      retries: 20
+      delay: 15
+
+    - name: Tổng kết
+      ansible.builtin.debug:
+        msg: "Đạt. Việc còn lại làm tay: trỏ DNS 4 tên miền về máy này (deploy/ansible/README.md)."

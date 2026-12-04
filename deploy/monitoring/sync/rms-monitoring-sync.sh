@@ -9,13 +9,13 @@ cd /home/coder/rms-deploy
 git fetch -q origin main
 old=$(git rev-parse HEAD); new=$(git rev-parse origin/main)
 [ "$old" = "$new" ] && exit 0
-changed=$(git diff --name-only "$old" "$new" -- monitoring/)
+changed=$(git diff --name-only "$old" "$new" -- deploy/monitoring/)
 git reset -q --hard "$new"
 echo "cập nhật ${old:0:7} -> ${new:0:7}"
 [ -z "$changed" ] && exit 0
 cd deploy/monitoring
 has() { [ -z "$SERVICES" ] || grep -qw "$1" <<<"$SERVICES"; }
-if grep -q '^deploy/monitoring/compose.yaml$' <<<"$changed"; then
+if grep -qE '^deploy/monitoring/compose(\.single)?\.yaml$' <<<"$changed"; then
   docker compose up -d $SERVICES     # compose đổi (image, biến môi trường): dựng lại container liên quan
 fi
 if has prometheus   && grep -q '^deploy/monitoring/prometheus/'   <<<"$changed"; then docker compose kill -s SIGHUP prometheus; fi

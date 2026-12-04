@@ -1,0 +1,43 @@
+# Ghi đè giá trị Helm của Traefik trong k3s (1 máy). Đặt trong thư mục manifests: k3s tự áp. Tương đương
+# deploy/k8s/platform/may1/traefik-config.yaml, khác: 1 bản, IP tin cậy lấy theo máy.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      spec:
+        type: ClusterIP
+        clusterIP: 10.43.0.80
+    ports:
+      websecure:
+        expose:
+          default: false
+      web:
+        forwardedHeaders:
+          trustedIPs:
+            - 10.42.0.0/16
+            - 127.0.0.1/32
+            - {{ internal_ip }}/32
+            - {{ ansible_facts.default_ipv4.address }}/32
+    providers:
+      kubernetesIngress:
+        publishedService:
+          enabled: false
+    additionalArguments:
+      - "--providers.kubernetesingress.ingressendpoint.ip=10.43.0.80"
+    deployment:
+      replicas: 1
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {memory: 256Mi}
+    accessLog:
+      enabled: true
+      format: json
+      fields:
+        headers:
+          defaultMode: drop
+        queryParameters:
+          defaultMode: drop

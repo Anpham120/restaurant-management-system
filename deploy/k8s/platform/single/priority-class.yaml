@@ -1,0 +1,7 @@
+# Production được giữ lại sau cùng khi máy thiếu RAM. Không đặt globalDefault: staging, Argo CD giữ mức 0.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: rms-prod
+value: 100000
+description: Pod production của RMS (mô hình 1 máy)

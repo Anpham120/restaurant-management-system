@@ -1,0 +1,17 @@
+# Staging khi chạy 1 máy: kế thừa overlays/staging (cùng tag image), thêm cấu hình tiết kiệm RAM giống production.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../staging
+configMapGenerator:
+  # Đo 04/12/2026 (4800 request, 12 API, 16 luồng): 489 MB -> 372 MB, thời gian không tăng (heap 192 MB). Phần lớn RAM nằm
+  # ngoài heap: chỉ hạ -Xmx không giảm gì. TieredStopAtLevel=1: chỉ dùng C1. Heap sống cao nhất 14 ngày 105 MB; đặt 224 MB.
+  - name: rms-app-config
+    behavior: merge
+    literals:
+      - JAVA_TOOL_OPTIONS=-Xmx224m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=64m -Xss512k
+patches:
+  - target: {kind: Rollout, name: rms-app}
+    patch: |-
+      - {op: replace, path: /spec/template/spec/containers/0/resources/requests/memory, value: 400Mi}
+      - {op: replace, path: /spec/template/spec/containers/0/resources/limits/memory, value: 576Mi}

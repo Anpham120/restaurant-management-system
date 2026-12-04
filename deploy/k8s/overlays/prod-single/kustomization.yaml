@@ -1,0 +1,47 @@
+# Production khi cả hệ thống chạy trên MỘT máy (deploy/ansible). Kế thừa overlays/prod nên dùng chung tag image do pipeline
+# ghi (scripts/release/bump-image.sh), SealedSecret và Ingress; chỉ sửa phần phụ thuộc mô hình 2 máy.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../prod
+configMapGenerator:
+  # Đo 04/12/2026 (4800 request, 12 API, 16 luồng): 489 MB -> 372 MB, thời gian không tăng (heap 192 MB). Phần lớn RAM nằm
+  # ngoài heap: chỉ hạ -Xmx không giảm gì. TieredStopAtLevel=1: chỉ dùng C1. Heap sống cao nhất 14 ngày 105 MB; đặt 224 MB.
+  - name: rms-app-config
+    behavior: merge
+    literals:
+      - JAVA_TOOL_OPTIONS=-Xmx224m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=64m -Xss512k
+patches:
+  # SeaweedFS nằm cùng máy: gọi qua địa chỉ nội bộ cố định 10.10.1.1 (card mạng ảo rms0, role base) thay cho WireGuard
+  - target: {kind: ObjectStore, name: rms-backup-store}
+    patch: |-
+      - {op: replace, path: /spec/configuration/endpointURL, value: "http://10.10.1.1:9000"}
+  # Một máy thì replica không chống được hỏng máy, chỉ tốn RAM: 1 bản PostgreSQL. serverName riêng: cụm mới khởi tạo lại
+  # có system id khác, CloudNativePG từ chối ghi WAL chung chỗ với cụm cũ.
+  - target: {kind: Cluster, name: rms-db}
+    patch: |-
+      - {op: replace, path: /spec/instances, value: 1}
+      - {op: add, path: /spec/priorityClassName, value: rms-prod}
+      - {op: add, path: /spec/plugins/0/parameters/serverName, value: rms-db-single}
+  - target: {kind: Rollout, name: rms-app}
+    patch: |-
+      - {op: replace, path: /spec/replicas, value: 1}
+      # Máy thiếu RAM thì kubelet đuổi staging và công cụ trước, production sau cùng (PriorityClass do role platform tạo)
+      - {op: add, path: /spec/template/spec/priorityClassName, value: rms-prod}
+      - {op: replace, path: /spec/template/spec/containers/0/resources/requests/memory, value: 400Mi}
+      - {op: replace, path: /spec/template/spec/containers/0/resources/limits/memory, value: 576Mi}
+  - target: {kind: Deployment, name: rms-web}
+    patch: |-
+      - {op: replace, path: /spec/replicas, value: 1}
+      - {op: add, path: /spec/template/spec/priorityClassName, value: rms-prod}
+  # 1 bản mà minAvailable 1 thì kubectl drain không bao giờ xong
+  - patch: |-
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata: {name: rms-app}
+  - patch: |-
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata: {name: rms-web}

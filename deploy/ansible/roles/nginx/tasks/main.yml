@@ -1,0 +1,29 @@
+- name: Chứng chỉ Let's Encrypt đã có trên máy
+  ansible.builtin.stat: {path: "/etc/letsencrypt/live/{{ item }}/fullchain.pem"}
+  loop: "{{ domains }}"
+  register: certs
+
+# Chỉ thêm file còn thiếu (--update=none), không ghi đè chứng chỉ đang có. Giữ symlink live/ -> archive/
+- name: Khôi phục chứng chỉ còn thiếu
+  ansible.builtin.command: cp -a --update=none {{ restore_dir }}/letsencrypt/. /etc/letsencrypt/
+  when: certs.results | rejectattr('stat.exists') | list | length > 0
+  changed_when: true
+
+- name: Quyền thư mục chứng chỉ
+  ansible.builtin.file: {path: "/etc/letsencrypt/{{ item }}", state: directory, owner: root, group: root, mode: "0700"}
+  loop: [live, archive, accounts]
+
+# Các site *-wireguard chỉ có trên máy từng thuộc mô hình 2 máy; internal.conf thay thế (cùng cổng)
+- name: Tắt trang mặc định và site của mô hình 2 máy
+  ansible.builtin.file: {path: "/etc/nginx/sites-enabled/{{ item }}", state: absent}
+  loop: [default, metrics-wireguard.conf, loki-wireguard.conf, s3-wireguard.conf]
+
+- name: Áp cấu hình nginx từ Git (tự nginx -t, lỗi thì trả bản cũ)
+  ansible.builtin.command: "bash {{ repo_dir }}/deploy/nginx/apply.sh --ap-dung"
+  become_user: coder
+  register: r
+  changed_when: "'đã áp' in r.stdout"
+
+- name: Chạy nginx và lịch gia hạn chứng chỉ
+  ansible.builtin.systemd: {name: "{{ item }}", enabled: true, state: started}
+  loop: [nginx, certbot.timer]
