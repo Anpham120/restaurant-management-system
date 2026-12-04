@@ -1,0 +1,307 @@
+# Gỡ toàn bộ hệ thống RMS khỏi máy để giải phóng tài nguyên. KHÔNG HOÀN TÁC ĐƯỢC.
+#   ansible-playbook destroy.yml                          chỉ liệt kê những gì sẽ xóa, không đổi gì
+#   ansible-playbook destroy.yml -e xac_nhan=<hostname>   xóa thật (phải gõ đúng hostname của máy)
+# Mặc định chỉ xóa thứ của RMS. Container, site nginx, chứng chỉ của dự án khác được giữ nguyên.
+# Lớp bảo vệ:
+#   - tự gom gói sao lưu và kiểm giải mã trước khi xóa (bỏ qua: -e bo_qua_sao_luu=true)
+#   - DNS của rms còn trỏ về máy này thì dừng (vẫn xóa: -e van_xoa_production=true)
+#   - cụm k3s có namespace lạ (không phải của RMS) thì dừng
+# Tùy chọn (mặc định false):
+#   xoa_ban_sao_luu   xóa luôn backup_dir (gói sao lưu và khóa .offsite.key)
+#   xoa_docker        gỡ Docker (chỉ khi không còn container nào)
+#   xoa_swap          tắt và xóa /swapfile
+#   compose_them      danh sách dự án compose khác cần xóa, ví dụ -e '{"compose_them": ["rms-baocao"]}'
+- name: Gỡ hệ thống RMS
+  hosts: rms
+  become: true
+  vars:
+    xac_nhan: ""
+    bo_qua_sao_luu: false
+    da_chep_ra_ngoai: false
+    van_xoa_production: false
+    xoa_ban_sao_luu: false
+    xoa_docker: false
+    xoa_swap: false
+    compose_them: []
+    compose_rms: [monitoring, seaweedfs]
+    # Mọi namespace mà RMS tạo ra; có tên khác nghĩa là cụm còn phục vụ dự án khác
+    namespace_rms: [default, kube-system, kube-public, kube-node-lease, argocd, argo-rollouts, cnpg-system, cert-manager, observability, rms-prod, rms-staging]
+    nginx_rms:
+      - rms.{{ domain_base }}.conf
+      - argocd.{{ domain_base }}.conf
+      - grafana.{{ domain_base }}.conf
+      - jenkins.{{ domain_base }}.conf
+      - internal.conf
+      - metrics-wireguard.conf
+      - loki-wireguard.conf
+      - s3-wireguard.conf
+  tasks:
+    # ---------- 1. Khảo sát (chỉ đọc) ----------
+    - name: Có những gì trên máy
+      ansible.builtin.stat: {path: "{{ item }}"}
+      loop: [/usr/local/bin/k3s-uninstall.sh, /opt/jenkins, /opt/seaweedfs, "{{ repo_dir }}", "{{ backup_dir }}", /home/ci]
+      register: st
+
+    - name: Namespace trong cụm
+      ansible.builtin.command: k3s kubectl get ns -o jsonpath={.items[*].metadata.name}
+      register: ns
+      changed_when: false
+      failed_when: false
+
+    - name: Container, volume của RMS
+      ansible.builtin.shell: |
+        for p in {{ (compose_rms + compose_them) | join(' ') }}; do
+          docker ps -a --filter label=com.docker.compose.project=$p --format "container {% raw %}{{.Names}}{% endraw %}"
+          docker volume ls --filter label=com.docker.compose.project=$p --format "volume {% raw %}{{.Name}}{% endraw %}"
+        done
+      register: dk
+      changed_when: false
+      failed_when: false
+
+    - name: Container của dự án khác (giữ nguyên)
+      ansible.builtin.shell: |
+        docker ps -a --format '{% raw %}{{.Names}} {{.Label "com.docker.compose.project"}}{% endraw %}' \
+          | awk -v p=" {{ (compose_rms + compose_them) | join(' ') }} " 'index(p, " " $2 " ") == 0 {print $1}'
+      register: khac
+      changed_when: false
+      failed_when: false
+
+    - name: DNS của rms trỏ về đâu
+      ansible.builtin.shell: "getent ahostsv4 rms.{{ domain_base }} | awk 'NR==1{print $1}'"
+      register: dns
+      changed_when: false
+      failed_when: false
+
+    - name: IP của máy
+      ansible.builtin.command: hostname -I
+      register: ip
+      changed_when: false
+
+    - name: Sẽ xóa
+      ansible.builtin.debug:
+        msg:
+          - "Máy: {{ ansible_facts.hostname }} ({{ ip.stdout }})"
+          - "Thư mục có mặt: {{ st.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+          - "Cụm k3s, gồm mọi database bên trong: {{ ns.stdout.split() if ns.rc == 0 else 'không có' }}"
+          - "Docker: {{ dk.stdout_lines }}"
+          - "Docker rootless và user ci (Jenkins, mọi credential và lịch sử build)"
+          - "nginx và chứng chỉ của {{ domains }}"
+          - "Cron của RMS, rms-monitoring-sync, card rms0, zram"
+          - "GIỮ: {{ khac.stdout_lines }} {{ '' if xoa_ban_sao_luu else backup_dir }} user coder, WireGuard"
+
+    - name: Chưa có xac_nhan, dừng ở bước liệt kê
+      ansible.builtin.meta: end_play
+      when: xac_nhan == ''
+
+    # ---------- 2. Lớp bảo vệ ----------
+    - name: Đúng tên máy
+      ansible.builtin.assert:
+        that: xac_nhan == ansible_facts.hostname
+        fail_msg: "xac_nhan={{ xac_nhan }} không khớp hostname {{ ansible_facts.hostname }}: không xóa gì"
+
+    - name: Cụm chỉ chứa namespace của RMS
+      ansible.builtin.assert:
+        that: ns.rc != 0 or (ns.stdout.split() | difference(namespace_rms) | length == 0)
+        fail_msg: "Cụm có namespace lạ {{ ns.stdout.split() | difference(namespace_rms) }}: không xóa gì"
+
+    - name: Có k3s thì phải đọc được danh sách namespace
+      ansible.builtin.assert:
+        that: not st.results[0].stat.exists or ns.rc == 0
+        fail_msg: "k3s đã cài nhưng không trả lời, không kiểm được cụm: bật lại k3s rồi chạy lại"
+
+    - name: DNS không còn trỏ về máy này
+      ansible.builtin.assert:
+        that: >-
+          van_xoa_production | bool or (ip.stdout.split() | length > 0 and dns.stdout not in ip.stdout.split())
+        fail_msg: "rms.{{ domain_base }} còn trỏ về máy này ({{ dns.stdout }}): khách đang dùng. Chuyển DNS trước, hoặc -e van_xoa_production=true"
+
+    # ---------- 3. Sao lưu ----------
+    - name: Sao lưu trước khi xóa
+      when: not bo_qua_sao_luu | bool
+      block:
+        - name: Gom gói và thử giải mã lại
+          ansible.builtin.script: "{{ playbook_dir }}/../../scripts/backup/backup-bundle.py --out {{ backup_dir }} --verify"
+          args: {executable: python3}
+          environment:
+            RMS_BUNDLE_KEY: "{{ lookup('file', bundle_key_file).splitlines()[0] }}"
+          register: goi
+          no_log: true
+          when: not da_chep_ra_ngoai | bool
+
+        - name: Chép gói về máy chạy ansible
+          ansible.builtin.fetch: {src: "{{ item }}", dest: "{{ bundle_dir }}/", flat: true}
+          loop: ["{{ duong_dan }}", "{{ duong_dan }}.sha256"]
+          vars:
+            duong_dan: "{{ goi.stdout | regex_search('(/\\S+\\.tar\\.gz\\.enc)', '\\1') | first }}"
+          when: not da_chep_ra_ngoai | bool
+
+        # Chạy ngay trên máy sắp xóa thì gói vẫn nằm trên chính máy đó: bắt buộc chép ra ngoài rồi mới xóa
+        - name: Máy đích có phải chính máy chạy ansible
+          ansible.builtin.command: cat /etc/machine-id
+          register: mid
+          changed_when: false
+
+        - name: Gói phải ở ngoài máy này
+          ansible.builtin.assert:
+            that: mid.stdout != lookup('file', '/etc/machine-id') or da_chep_ra_ngoai | bool
+            fail_msg: "Đã gom gói vào {{ bundle_dir }}. Chép gói và offsite.key sang nơi khác, rồi chạy lại thêm -e da_chep_ra_ngoai=true"
+
+        - name: Tìm gói của máy này
+          ansible.builtin.find: {paths: "{{ bundle_dir }}", patterns: "rms-bundle-{{ ansible_facts.hostname }}-*.tar.gz.enc", age: "-24h"}
+          delegate_to: localhost
+          become: false
+          register: moi
+
+        - name: Gói mới trong 24 giờ
+          ansible.builtin.assert:
+            that: moi.files | length > 0
+            fail_msg: "Không có gói của {{ ansible_facts.hostname }} trong 24 giờ ở {{ bundle_dir }}: không xóa gì"
+
+    # ---------- 4. Xóa ----------
+    - name: Cron của RMS
+      ansible.builtin.shell: |
+        crontab -u coder -l 2>/dev/null | grep -vE '/rms-deploy/|^#Ansible: rms-' | crontab -u coder -
+      changed_when: true
+      failed_when: false
+
+    - name: Đồng bộ giám sát
+      ansible.builtin.command: systemctl disable --now rms-monitoring-sync.timer rms-monitoring-sync.service
+      changed_when: true
+      failed_when: false
+
+    - name: Cụm k3s và mọi dữ liệu trong cụm
+      ansible.builtin.command: {cmd: /usr/local/bin/k3s-uninstall.sh, removes: /usr/local/bin/k3s-uninstall.sh}
+
+    - name: Container, volume, mạng của RMS
+      ansible.builtin.shell: |
+        set -eu
+        for p in {{ (compose_rms + compose_them) | join(' ') }}; do
+          l="label=com.docker.compose.project=$p"
+          docker ps -aq --filter "$l" | xargs -r docker rm -fv
+          docker volume ls -q --filter "$l" | xargs -r docker volume rm
+          docker network ls -q --filter "$l" | xargs -r docker network rm
+        done
+        for v in rms-trivy-cache rms-m2-cache; do docker volume rm "$v" 2>/dev/null || true; done
+        docker images --format '{% raw %}{{.Repository}}:{{.Tag}}{% endraw %}' | grep -E '^ghcr\.io/anpham120/rms-|^rms-(release|staging)-' | xargs -r docker rmi || true
+      changed_when: true
+      when: dk.rc == 0
+
+    - name: Docker rootless và user ci
+      ansible.builtin.shell: |
+        id ci >/dev/null 2>&1 || exit 0
+        loginctl disable-linger ci || true
+        systemctl stop "user@$(id -u ci).service" || true
+        pkill -KILL -u ci || true
+        sleep 2
+        setfacl -x u:ci /home/coder 2>/dev/null || true
+        setfacl -x u:ci -x d:u:ci {{ backup_dir }} 2>/dev/null || true
+        # Dữ liệu Docker rootless thuộc uid phụ của ci: root xóa trực tiếp
+        rm -rf --one-file-system /home/ci/.local/share/docker
+        userdel -r ci
+      changed_when: true
+
+    - name: Site nginx của RMS
+      ansible.builtin.file: {path: "/etc/nginx/{{ item.0 }}/{{ item.1 }}", state: absent}
+      loop: "{{ ['sites-enabled', 'sites-available'] | product(nginx_rms) | list }}"
+      loop_control: {label: "{{ item.0 }}/{{ item.1 }}"}
+
+    - name: Giới hạn đăng nhập
+      ansible.builtin.file: {path: /etc/nginx/conf.d/rms-login-ratelimit.conf, state: absent}
+
+    - name: nginx nạp lại
+      ansible.builtin.shell: nginx -t && systemctl reload nginx
+      changed_when: true
+      failed_when: false
+
+    - name: Chứng chỉ của RMS
+      ansible.builtin.file: {path: "/etc/letsencrypt/{{ item.0 }}/{{ item.1 }}{{ '.conf' if item.0 == 'renewal' else '' }}", state: absent}
+      loop: "{{ ['live', 'archive', 'renewal'] | product(domains) | list }}"
+      loop_control: {label: "{{ item.0 }}/{{ item.1 }}"}
+
+    - name: Card rms0, zram
+      ansible.builtin.command: systemctl disable --now rms0.service systemd-zram-setup@zram0.service
+      changed_when: true
+      failed_when: false
+
+    - name: File và thư mục của RMS
+      ansible.builtin.file: {path: "{{ item }}", state: absent}
+      loop:
+        - "{{ repo_dir }}"
+        - /opt/jenkins
+        - /opt/seaweedfs
+        - /etc/rancher
+        - /etc/systemd/system/rms0.service
+        - /etc/systemd/system/rms-monitoring-sync.service
+        - /etc/systemd/system/rms-monitoring-sync.service.d
+        - /etc/systemd/system/rms-monitoring-sync.timer
+        - /etc/systemd/zram-generator.conf
+        - /etc/systemd/system/user@.service.d/delegate.conf
+        - /etc/apparmor.d/usr.bin.rootlesskit
+        - /usr/local/sbin/k3s-install.sh
+        - /usr/local/sbin/rms-manifests.py
+        - /usr/local/sbin/rms-kubeconfig-ci.sh
+        - /usr/local/bin/helm
+        - /usr/local/bin/kubeseal
+        - /usr/local/bin/kubectl-argo-rollouts
+        - /home/coder/.kube
+        - /root/.rms-restore
+
+    - name: Bản sao lưu và khóa
+      ansible.builtin.file: {path: "{{ backup_dir }}", state: absent}
+      when: xoa_ban_sao_luu | bool
+
+    - name: Quy tắc tường lửa của k3s
+      ansible.builtin.shell: |
+        ufw --force delete allow from 10.42.0.0/16
+        ufw --force delete allow from 10.43.0.0/16
+        ufw --force delete allow from 172.16.0.0/12 to any port 6443 proto tcp
+      changed_when: true
+      failed_when: false
+
+    - name: Swap
+      ansible.builtin.shell: |
+        swapoff /swapfile
+        rm -f /swapfile
+        sed -i '/^\/swapfile\s/d' /etc/fstab
+      changed_when: true
+      failed_when: false
+      when: xoa_swap | bool
+
+    - name: Gỡ Docker khi không còn container nào
+      when: xoa_docker | bool
+      block:
+        - name: Còn container không
+          ansible.builtin.command: docker ps -aq
+          register: con
+          changed_when: false
+        - name: Không được còn container của dự án khác
+          ansible.builtin.assert:
+            that: con.stdout == ''
+            fail_msg: "Còn container của dự án khác: giữ Docker"
+        - name: Gỡ gói Docker
+          ansible.builtin.apt:
+            name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin, docker-ce-rootless-extras]
+            state: absent
+            purge: true
+        - name: Dữ liệu Docker
+          ansible.builtin.file: {path: "{{ item }}", state: absent}
+          loop: [/var/lib/docker, /var/lib/containerd]
+
+    - name: systemd đọc lại
+      ansible.builtin.command: systemctl daemon-reload
+      changed_when: false
+      failed_when: false
+
+    # ---------- 5. Kiểm ----------
+    - name: Còn sót gì
+      ansible.builtin.shell: |
+        for p in /usr/local/bin/k3s /var/lib/rancher /opt/jenkins /opt/seaweedfs {{ repo_dir }} /home/ci; do [ -e "$p" ] && echo "còn $p"; done
+        for p in {{ (compose_rms + compose_them) | join(' ') }}; do docker ps -aq --filter label=com.docker.compose.project=$p | sed "s/^/còn container $p /"; done
+        df -h / | tail -1
+        free -m | sed -n 2p
+        true
+      register: cuoi
+      changed_when: false
+
+    - name: Kết quả
+      ansible.builtin.debug: {var: cuoi.stdout_lines}

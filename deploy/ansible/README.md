@@ -15,6 +15,7 @@ Gói sao lưu (mã hóa, ngoài Git)    ─┘
 | `bootstrap.sh` | chạy trên máy mới: cài Ansible rồi gọi `site.yml` |
 | `site.yml` | dựng hệ thống; chạy lại được, không ghi đè dữ liệu đang có |
 | `verify.yml` | kiểm tra sau khi dựng, không cần DNS |
+| `destroy.yml` | gỡ toàn bộ RMS khỏi máy; mặc định chỉ liệt kê |
 
 ## 1. Gói sao lưu
 
@@ -85,3 +86,15 @@ Không dựng `rms-baocao`, WireGuard, replica PostgreSQL.
 | Prometheus | `prometheus.yml` | `prometheus-single.yml` |
 
 Một máy hỏng là mất cả production lẫn WAL: bản offsite Telegram và gói sao lưu chép ra ngoài là lớp bảo vệ duy nhất.
+
+## 6. Gỡ khỏi máy (không hoàn tác được)
+
+```bash
+ansible-playbook destroy.yml                            # chỉ liệt kê
+ansible-playbook destroy.yml -e xac_nhan=$(hostname)    # gom gói sao lưu rồi xóa
+```
+
+Chạy ngay trên máy sắp xóa: lần đầu chỉ gom gói rồi dừng. Chép gói và khóa ra ngoài, chạy lại thêm `-e da_chep_ra_ngoai=true`
+(gói phải mới trong 24 giờ). Nếu app vẫn nhận ghi thì dữ liệu sau lúc gom gói sẽ mất: chuyển DNS hoặc scale app về 0 trước.
+Các tùy chọn khác ghi ở đầu `destroy.yml`. Không tự xóa: dự án khác trên máy, user `coder`, WireGuard, `rms-backups`,
+swap, gói nginx, Docker.
