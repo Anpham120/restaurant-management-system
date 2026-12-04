@@ -1,0 +1,4 @@
+# Thêm vào argocd-values.yaml khi chạy 1 máy
+applicationSet:
+  # Dự án không dùng ApplicationSet (chỉ 2 Application viết tay): tiết kiệm ~110 MB
+  replicas: 0

@@ -1,0 +1,3 @@
+# Jenkins 1 máy: mỗi lúc một build (disableConcurrentBuilds chỉ chặn trong cùng nhánh)
+jenkins:
+  numExecutors: 1

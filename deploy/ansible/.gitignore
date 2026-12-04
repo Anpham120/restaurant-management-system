@@ -1,0 +1,5 @@
+# Inventory thật (IP máy) và gói sao lưu không vào Git: repo này công khai
+inventory.ini
+bundles/
+*.enc
+*.key

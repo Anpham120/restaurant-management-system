@@ -1,0 +1,81 @@
+- name: Gói hệ thống
+  ansible.builtin.apt:
+    name: [git, curl, ca-certificates, gnupg, ufw, acl, uidmap, slirp4netns, dbus-user-session, python3-yaml, nginx, certbot, python3-certbot-nginx, openssl, cron]
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: User coder (vận hành, có sudo)
+  ansible.builtin.user: {name: coder, shell: /bin/bash, groups: sudo, append: true}
+  register: coder_user
+
+- name: coder dùng sudo không mật khẩu (như 2 máy cũ)
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/90-coder
+    content: "coder ALL=(ALL) NOPASSWD:ALL\n"
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: User ci (Docker rootless của Jenkins, không sudo)
+  ansible.builtin.user: {name: ci, uid: "{{ ci_uid }}", shell: /bin/bash, comment: Jenkins rootless Docker}
+
+- name: Quyền thư mục nhà của coder
+  ansible.builtin.file: {path: /home/coder, state: directory, owner: coder, group: coder, mode: "0750"}
+
+- name: Thư mục sao lưu
+  ansible.builtin.file: {path: "{{ item.path }}", state: directory, owner: coder, group: coder, mode: "{{ item.mode }}"}
+  loop:
+    - {path: "{{ backup_dir }}", mode: "0750"}
+    - {path: "{{ backup_dir }}/metrics", mode: "0755"}
+
+# staging của pipeline (user ci) chỉ đọc được bản sao lưu
+- name: ACL cho ci
+  ansible.posix.acl: {path: "{{ item.path }}", entity: ci, etype: user, permissions: "{{ item.perm }}", default: "{{ item.default }}", state: present}
+  loop:
+    - {path: /home/coder, perm: x, default: false}
+    - {path: "{{ backup_dir }}", perm: rx, default: false}
+    - {path: "{{ backup_dir }}", perm: r, default: true}
+
+- name: Khóa mã hóa sao lưu (không ghi đè khóa đang có)
+  ansible.builtin.copy: {src: "{{ bundle_key_file }}", dest: "{{ backup_dir }}/.offsite.key", owner: coder, group: coder, mode: "0600", force: false}
+  no_log: true
+
+- name: Mã nguồn (nhánh {{ repo_branch }})
+  ansible.builtin.git: {repo: "{{ repo_url }}", dest: "{{ repo_dir }}", version: "{{ repo_branch }}", force: true}
+  become_user: coder
+
+# ---- địa chỉ nội bộ cố định
+- name: Card mạng ảo rms0 (địa chỉ nội bộ {{ internal_ip }})
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/rms0.service
+    mode: "0644"
+    content: |
+      # Card ảo giữ địa chỉ nội bộ cố định: pod gọi SeaweedFS (9000), Loki (3101), API k3s qua địa chỉ này
+      [Unit]
+      Description=Card mạng nội bộ RMS
+      Before=k3s.service nginx.service
+      After=network-pre.target
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/sh -c 'ip link show rms0 >/dev/null 2>&1 || ip link add rms0 type dummy; ip addr replace {{ internal_ip }}/32 dev rms0; ip link set rms0 up'
+      ExecStop=/sbin/ip link del rms0
+      [Install]
+      WantedBy=multi-user.target
+
+- name: Bật rms0
+  ansible.builtin.systemd: {name: rms0, enabled: true, state: started, daemon_reload: true}
+
+# ---- tường lửa: mở SSH trước khi bật
+- name: ufw cho phép
+  community.general.ufw: {rule: allow, port: "{{ item }}", proto: tcp}
+  loop: ["22", "80", "443"]
+
+- name: ufw cho pod và service của k3s gọi vào máy
+  community.general.ufw: {rule: allow, from_ip: "{{ item }}"}
+  loop: [10.42.0.0/16, 10.43.0.0/16]
+
+- name: ufw cho container Docker gọi API k3s
+  community.general.ufw: {rule: allow, from_ip: 172.16.0.0/12, port: "6443", proto: tcp}
+
+- name: Bật ufw, mặc định chặn vào
+  community.general.ufw: {state: enabled, direction: incoming, policy: deny}

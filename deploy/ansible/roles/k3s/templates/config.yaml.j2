@@ -1,0 +1,13 @@
+# Cấu hình k3s (mô hình 1 máy), do Ansible sinh
+write-kubeconfig-mode: "0600"
+node-name: {{ k3s_node_name }}
+tls-san:
+  - {{ internal_ip }}
+# ServiceLB chiếm cổng 80/443 của nginx; Traefik giữ lại làm Ingress nội bộ
+disable:
+  - servicelb
+kubelet-arg:
+  # Chừa RAM cho hệ điều hành, Docker (Jenkins, giám sát) và k3s
+  - "system-reserved=memory=1Gi"
+  - "kube-reserved=memory=512Mi"
+  - "eviction-hard=memory.available<300Mi,nodefs.available<10%,imagefs.available<10%"

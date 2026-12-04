@@ -1,0 +1,22 @@
+# prod khi chạy 1 máy: nhánh main, cùng cụm với Argo CD.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: rms-prod
+  namespace: argocd
+spec:
+  project: rms
+  source:
+    repoURL: https://github.com/Anpham120/restaurant-management-system.git
+    targetRevision: main
+    path: deploy/k8s/overlays/prod-single
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: rms-prod
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff: {duration: 10s, factor: 2, maxDuration: 3m}

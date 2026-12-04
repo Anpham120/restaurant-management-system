@@ -1,0 +1,71 @@
+- name: Values của Alloy khi chạy 1 máy (Loki ở địa chỉ nội bộ)
+  ansible.builtin.copy:
+    dest: /etc/rancher/alloy-single.yaml
+    mode: "0644"
+    content: "{{ lookup('file', playbook_dir ~ '/../k8s/platform/alloy-values.yaml')
+                | replace('http://10.10.0.2:3101', 'http://' ~ internal_ip ~ ':3101') | replace('may1-prod', k3s_node_name) }}\n"
+
+# Nạp khóa TRƯỚC khi controller khởi động: nó đọc mọi khóa có nhãn và giải mã được cả sealed-* của prod lẫn staging
+- name: Khóa Sealed Secrets
+  ansible.builtin.shell: |
+    set -o pipefail
+    for f in {{ restore_dir }}/sealed-keys/*.json; do k3s kubectl apply -f "$f"; done
+  args: {executable: /bin/bash}
+  register: keys
+  changed_when: "'created' in keys.stdout or 'configured' in keys.stdout"
+  no_log: true
+
+- name: Namespace argocd
+  ansible.builtin.shell: k3s kubectl create namespace argocd --dry-run=client -o yaml | k3s kubectl apply -f -
+  register: r
+  changed_when: "'created' in r.stdout"
+
+# Trước chart: Dex không khởi động được nếu thiếu client ID của GitHub
+- name: Secret đăng nhập GitHub của Argo CD (chỉ ghi khi thiếu)
+  ansible.builtin.script: "argocd-secrets.py {{ restore_dir }}/argocd/secrets.json"
+  args: {executable: python3}
+  register: oauth
+  changed_when: "'đã ghi' in oauth.stdout"
+  no_log: true
+
+- name: Cài chart
+  ansible.builtin.command: >-
+    helm upgrade --install {{ item.name }} {{ item.chart }} --repo {{ item.repo }} --version {{ item.version }}
+    -n {{ item.ns }} --create-namespace --wait --timeout 10m
+    -f {{ '/etc/rancher/alloy-single.yaml' if item.name == 'alloy' else repo_dir ~ '/deploy/k8s/platform/' ~ item['values'] }}
+    {{ '-f ' ~ repo_dir ~ '/deploy/k8s/platform/single/argocd-values.yaml' if item.name == 'argocd' else '' }}
+  loop: "{{ helm_charts }}"
+  loop_control: {label: "{{ item.name }} {{ item.version }}"}
+  changed_when: true
+
+- name: Controller Sealed Secrets đọc lại khóa vừa thêm
+  ansible.builtin.command: k3s kubectl -n kube-system rollout restart deploy/sealed-secrets-controller
+  when: keys.changed
+  changed_when: true
+
+- name: Plugin sao lưu barman-cloud
+  ansible.builtin.command: k3s kubectl apply --server-side --force-conflicts -f {{ repo_dir }}/deploy/k8s/platform/plugin-barman-cloud-v0.15.1.yaml
+  changed_when: true
+
+- name: Chờ plugin
+  ansible.builtin.command: k3s kubectl -n cnpg-system rollout status deploy/barman-cloud --timeout=300s
+  changed_when: false
+
+- name: Service cố định của Argo CD, quyền đọc cho Jenkins, mức ưu tiên production
+  ansible.builtin.command: k3s kubectl apply -f {{ repo_dir }}/deploy/k8s/platform/{{ item }}
+  loop: [argocd-edge-service.yaml, argocd-metrics-service.yaml, jenkins-ci-rbac.yaml, single/priority-class.yaml]
+  register: r
+  changed_when: "'unchanged' not in r.stdout"
+
+# Khóa HMAC nằm trong argocd-secret do chart tạo, nên ghi sau
+- name: Khóa HMAC webhook của Argo CD (chỉ ghi khi thiếu)
+  ansible.builtin.script: "argocd-secrets.py {{ restore_dir }}/argocd/secrets.json"
+  args: {executable: python3}
+  register: r
+  changed_when: "'đã ghi' in r.stdout"
+  no_log: true
+
+- name: Argo CD đọc lại secret
+  ansible.builtin.command: k3s kubectl -n argocd rollout restart deploy/argocd-server
+  when: r.changed
+  changed_when: true

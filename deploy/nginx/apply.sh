@@ -17,7 +17,9 @@
 set -euo pipefail
 DIR=$(dirname "$(readlink -f "$0")")
 
-case "$(ip -4 -o addr show wg0 2>/dev/null)" in
+# Mô hình 1 máy (deploy/ansible) có card ảo rms0 = 10.10.1.1; mô hình 2 máy nhận ra qua WireGuard
+case "$(ip -4 -o addr show rms0 2>/dev/null; ip -4 -o addr show wg0 2>/dev/null)" in
+  *" 10.10.1.1/"*) MAY=single ;;
   *" 10.10.0.1/"*) MAY=may1 ;;
   *" 10.10.0.2/"*) MAY=may2 ;;
   *) echo "Không nhận ra máy: wg0 không có 10.10.0.1 hoặc 10.10.0.2"; exit 2 ;;

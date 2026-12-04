@@ -1,0 +1,17 @@
+# Dự án Argo CD "rms" khi chạy 1 máy: cả 2 namespace cùng cụm. Thay deploy/k8s/argocd/project.yaml (mô hình 2 máy).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: rms
+  namespace: argocd
+spec:
+  description: Atlas Restaurant (RMS), 1 máy
+  sourceRepos:
+    - https://github.com/Anpham120/restaurant-management-system.git
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: rms-staging}
+    - {server: https://kubernetes.default.svc, namespace: rms-prod}
+  clusterResourceWhitelist:
+    - {group: "", kind: Namespace}
+  namespaceResourceWhitelist:
+    - {group: "*", kind: "*"}

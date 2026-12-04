@@ -1,0 +1,65 @@
+- name: Thư mục cấu hình
+  ansible.builtin.file: {path: "{{ item }}", state: directory, mode: "0700"}
+  loop: [/etc/rancher/k3s, /var/lib/rancher/k3s/server/manifests]
+
+- name: Cấu hình k3s
+  ansible.builtin.template: {src: config.yaml.j2, dest: /etc/rancher/k3s/config.yaml, mode: "0644", backup: true}
+  register: cfg
+
+- name: Cấu hình Traefik (phải có trước khi Traefik cài lần đầu, không thì nó tranh cổng 80/443)
+  ansible.builtin.template: {src: traefik-config.yaml.j2, dest: /var/lib/rancher/k3s/server/manifests/rms-traefik-config.yaml, mode: "0600"}
+
+- name: Bộ cài k3s
+  ansible.builtin.get_url: {url: https://get.k3s.io, dest: /usr/local/sbin/k3s-install.sh, mode: "0700"}
+
+- name: Phiên bản k3s đang có
+  ansible.builtin.shell: "k3s --version 2>/dev/null | awk 'NR==1{print $3}'"
+  register: cur
+  changed_when: false
+
+- name: Cài k3s {{ k3s_version }}
+  ansible.builtin.command: /usr/local/sbin/k3s-install.sh
+  environment: {INSTALL_K3S_VERSION: "{{ k3s_version }}"}
+  when: cur.stdout != k3s_version
+  changed_when: true
+
+- name: Khởi động lại k3s khi cấu hình đổi
+  ansible.builtin.systemd: {name: k3s, state: restarted}
+  when: cfg.changed and cur.stdout == k3s_version
+
+- name: Node Ready
+  ansible.builtin.command: k3s kubectl wait --for=condition=Ready node/{{ k3s_node_name }} --timeout=10s
+  register: r
+  until: r.rc == 0
+  retries: 30
+  delay: 5
+  changed_when: false
+
+- name: kubeconfig cho coder
+  ansible.builtin.file: {path: /home/coder/.kube, state: directory, owner: coder, group: coder, mode: "0700"}
+
+- name: Chép kubeconfig
+  ansible.builtin.copy: {src: /etc/rancher/k3s/k3s.yaml, dest: /home/coder/.kube/config, remote_src: true, owner: coder, group: coder, mode: "0600"}
+
+- name: Helm
+  ansible.builtin.unarchive:
+    src: "https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz"
+    dest: /usr/local/bin
+    remote_src: true
+    extra_opts: [--strip-components=1, linux-amd64/helm]
+    creates: /usr/local/bin/helm
+
+- name: kubeseal
+  ansible.builtin.unarchive:
+    src: "https://github.com/bitnami-labs/sealed-secrets/releases/download/v{{ kubeseal_version }}/kubeseal-{{ kubeseal_version }}-linux-amd64.tar.gz"
+    dest: /usr/local/bin
+    remote_src: true
+    extra_opts: [kubeseal]
+    creates: /usr/local/bin/kubeseal
+
+- name: Plugin kubectl argo rollouts
+  ansible.builtin.get_url:
+    url: "https://github.com/argoproj/argo-rollouts/releases/download/{{ rollouts_plugin_version }}/kubectl-argo-rollouts-linux-amd64"
+    dest: /usr/local/bin/kubectl-argo-rollouts
+    mode: "0755"
+    force: false

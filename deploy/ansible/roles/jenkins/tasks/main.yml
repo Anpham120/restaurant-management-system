@@ -1,0 +1,80 @@
+- name: Thư mục Jenkins
+  ansible.builtin.file: {path: "{{ item.p }}", state: directory, owner: "{{ item.o }}", group: "{{ item.o }}", mode: "{{ item.m }}"}
+  loop:
+    - {p: /opt/jenkins, o: root, m: "0755"}
+    - {p: /opt/jenkins/casc, o: root, m: "0755"}
+    - {p: /opt/jenkins/secrets, o: ci, m: "0700"}
+
+- name: Cấu hình Jenkins từ Git
+  ansible.builtin.copy: {src: "{{ repo_dir }}/deploy/jenkins/{{ item }}", dest: "/opt/jenkins/{{ item }}", remote_src: true, mode: "0644"}
+  loop: [docker-compose.yml, docker-compose.override.yml, docker-compose.single.yml, Dockerfile.jenkins, casc/jenkins.yaml]
+
+- name: Một build mỗi lúc
+  ansible.builtin.copy: {src: "{{ repo_dir }}/deploy/jenkins/casc-single/executors.yaml", dest: /opt/jenkins/casc/executors.yaml, remote_src: true, mode: "0644"}
+
+- name: Bật cấu hình 1 máy
+  ansible.builtin.copy:
+    dest: /opt/jenkins/.env
+    content: "COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.single.yml\n"
+    mode: "0644"
+
+- name: Secret đăng nhập GitHub (không ghi đè)
+  ansible.builtin.copy: {src: "{{ restore_dir }}/jenkins/secrets/", dest: /opt/jenkins/secrets/, remote_src: true, owner: ci, group: ci, mode: "0600", force: false}
+  no_log: true
+
+- name: kubeconfig chỉ đọc cho pipeline
+  ansible.builtin.copy: {src: kubeconfig-ci.sh, dest: /usr/local/sbin/rms-kubeconfig-ci.sh, mode: "0700"}
+
+- name: Sinh kubeconfig
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask 077
+    /usr/local/sbin/rms-kubeconfig-ci.sh https://{{ internal_ip }}:6443 > /opt/jenkins/secrets/.kubeconfig-ci.new
+    if cmp -s /opt/jenkins/secrets/.kubeconfig-ci.new /opt/jenkins/secrets/kubeconfig-ci; then
+      rm -f /opt/jenkins/secrets/.kubeconfig-ci.new
+    else
+      chown ci:ci /opt/jenkins/secrets/.kubeconfig-ci.new
+      mv /opt/jenkins/secrets/.kubeconfig-ci.new /opt/jenkins/secrets/kubeconfig-ci
+      echo changed
+    fi
+  args: {executable: /bin/bash}
+  register: r
+  until: r.rc == 0
+  retries: 6
+  delay: 5
+  changed_when: "'changed' in r.stdout"
+  no_log: true
+
+- name: Volume dữ liệu Jenkins
+  ansible.builtin.command: docker volume create jenkins_jenkins_home
+  become_user: ci
+  environment: &ci_docker {XDG_RUNTIME_DIR: "/run/user/{{ ci_uid }}", DOCKER_HOST: "unix:///run/user/{{ ci_uid }}/docker.sock", HOME: /home/ci}
+  changed_when: false
+
+- name: Jenkins đã có dữ liệu chưa
+  ansible.builtin.stat: {path: /home/ci/.local/share/docker/volumes/jenkins_jenkins_home/_data/config.xml}
+  register: jhome
+
+# root trong container rootless = user ci trên máy
+- name: Khôi phục jenkins_home (chỉ khi còn trống)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cp -a {{ restore_dir }}/jenkins/home/. /home/ci/.local/share/docker/volumes/jenkins_jenkins_home/_data/
+    chown -R ci:ci /home/ci/.local/share/docker/volumes/jenkins_jenkins_home/_data
+  args: {executable: /bin/bash}
+  when: not jhome.stat.exists
+  changed_when: true
+
+- name: Chạy Jenkins
+  ansible.builtin.command: {cmd: docker compose up -d --build, chdir: /opt/jenkins}
+  become_user: ci
+  environment: *ci_docker
+  register: r
+  changed_when: "'Started' in r.stderr or 'Created' in r.stderr"
+
+- name: Jenkins trả lời
+  ansible.builtin.uri: {url: http://127.0.0.1:8080/login, status_code: 200}
+  register: r
+  until: r.status | default(0) == 200
+  retries: 40
+  delay: 10

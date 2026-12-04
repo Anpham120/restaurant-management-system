@@ -1,0 +1,26 @@
+# Gom gói sao lưu từ các máy nguồn (nhóm [nguon]) về bundle_dir trên máy chạy ansible. Không sửa gì trên máy nguồn ngoài
+# file gói đã mã hóa trong backup_dir.
+#   ansible-playbook backup.yml
+- name: Gom gói sao lưu
+  hosts: nguon
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Chạy backup-bundle.py (khóa truyền qua biến môi trường, không ghi ra máy nguồn)
+      ansible.builtin.script: "{{ playbook_dir }}/../../scripts/backup/backup-bundle.py --out {{ backup_dir }} --verify"
+      args: {executable: python3}
+      environment:
+        RMS_BUNDLE_KEY: "{{ lookup('file', bundle_key_file).splitlines()[0] }}"
+      register: r
+      no_log: true
+
+    - name: Kết quả
+      ansible.builtin.debug: {msg: "{{ r.stdout_lines }}"}
+
+    - name: Đường dẫn gói vừa tạo
+      ansible.builtin.set_fact:
+        bundle_path: "{{ r.stdout | regex_search('(/\\S+\\.tar\\.gz\\.enc)', '\\1') | first }}"
+
+    - name: Chép về máy chạy ansible
+      ansible.builtin.fetch: {src: "{{ item }}", dest: "{{ bundle_dir }}/", flat: true, mode: "0600"}
+      loop: ["{{ bundle_path }}", "{{ bundle_path }}.sha256"]

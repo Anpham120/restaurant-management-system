@@ -1,0 +1,55 @@
+# Vùng đệm khi Jenkins build cùng lúc với deploy blue-green: zram (nén trong RAM) dùng trước, file swap trên đĩa dùng sau.
+- name: Swap đang có
+  ansible.builtin.command: swapon --show=NAME --noheadings
+  register: swaps
+  changed_when: false
+
+- name: Tạo file swap {{ swap_size_mb }} MB
+  ansible.builtin.shell: |
+    set -e
+    umask 077
+    dd if=/dev/zero of=/swapfile bs=1M count={{ swap_size_mb }} status=none
+    mkswap /swapfile >/dev/null
+    swapon /swapfile
+  args: {creates: /swapfile}
+  # Máy có sẵn swap thì dùng swap đó
+  when: swaps.stdout | trim == ''
+
+- name: File swap có trên máy
+  ansible.builtin.stat: {path: /swapfile}
+  register: swapfile
+
+- name: Bật file swap khi khởi động
+  ansible.builtin.lineinfile: {path: /etc/fstab, regexp: "^/swapfile\\s", line: "/swapfile none swap sw 0 0"}
+  when: swapfile.stat.exists
+
+# Kernel của nhiều nhà cung cấp tách module zram sang gói extra; không có thì bỏ qua, vẫn còn file swap
+- name: Module zram
+  ansible.builtin.apt: {name: "linux-modules-extra-{{ ansible_facts.kernel }}"}
+  register: extra
+  failed_when: false
+
+- name: Nạp thử zram
+  community.general.modprobe: {name: zram, state: present}
+  register: zram
+  failed_when: false
+
+- name: zram-generator
+  ansible.builtin.apt: {name: systemd-zram-generator}
+  when: zram.rc | default(0) == 0 and zram.msg | default('') == ''
+
+- name: zram {{ zram_size_mb }} MB, nén zstd, ưu tiên hơn file swap
+  ansible.builtin.copy:
+    dest: /etc/systemd/zram-generator.conf
+    mode: "0644"
+    content: |
+      [zram0]
+      zram-size = {{ zram_size_mb }}
+      compression-algorithm = zstd
+      swap-priority = 100
+  register: zcfg
+  when: zram.rc | default(0) == 0 and zram.msg | default('') == ''
+
+- name: Bật zram
+  ansible.builtin.systemd: {name: systemd-zram-setup@zram0, state: restarted, daemon_reload: true}
+  when: zcfg is changed

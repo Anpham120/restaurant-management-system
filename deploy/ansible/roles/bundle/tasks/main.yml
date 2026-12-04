@@ -1,0 +1,56 @@
+- name: Máy phải là Ubuntu 24.04, RAM từ 8 GB
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu' and ansible_facts.distribution_version == '24.04'
+      - ansible_facts.architecture == 'x86_64'
+      - ansible_facts.memtotal_mb >= 7000
+    fail_msg: "Cần Ubuntu 24.04 x86_64, RAM từ 8 GB"
+
+- name: Tìm gói sao lưu
+  ansible.builtin.find: {paths: "{{ bundle_dir }}", patterns: "rms-bundle-*.tar.gz.enc"}
+  delegate_to: localhost
+  become: false
+  register: found
+
+# Tên file: rms-bundle-<máy>-<ngày>-<giờ>.tar.gz.enc. Xếp theo tên thì bản sau của cùng máy ghi đè bản trước trong dict.
+- name: Chọn gói mới nhất của từng máy nguồn
+  ansible.builtin.set_fact:
+    bundles: "{{ bundles | default({}) | combine({item | basename | regex_replace('^rms-bundle-(.+)-[0-9]{8}-[0-9]{6}.*$', '\\1'): item}) }}"
+  loop: "{{ found.files | map(attribute='path') | sort }}"
+
+- name: Có ít nhất một gói
+  ansible.builtin.assert:
+    that: bundles is defined
+    fail_msg: "Không thấy rms-bundle-*.tar.gz.enc trong {{ bundle_dir }}"
+
+- name: Thư mục giải mã (chỉ root, xóa khi chạy xong)
+  ansible.builtin.file: {path: "{{ restore_dir }}", state: directory, mode: "0700", owner: root, group: root}
+
+- name: Chép gói mã hóa sang máy đích
+  ansible.builtin.copy: {src: "{{ item.value }}", dest: "{{ restore_dir }}/{{ item.key }}.enc", mode: "0600"}
+  loop: "{{ bundles | dict2items }}"
+
+- name: Giải mã
+  ansible.builtin.shell: |
+    set -o pipefail
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:RMS_BUNDLE_KEY -in {{ item.key | quote }}.enc | tar xz --no-same-owner
+    rm -f {{ item.key | quote }}.enc
+  args: {executable: /bin/bash, chdir: "{{ restore_dir }}"}
+  environment:
+    RMS_BUNDLE_KEY: "{{ lookup('file', bundle_key_file).splitlines()[0] }}"
+  loop: "{{ bundles | dict2items }}"
+  no_log: true
+  changed_when: true
+
+- name: Các phần bắt buộc phải có đủ
+  ansible.builtin.stat: {path: "{{ restore_dir }}/{{ item }}"}
+  loop: [db/restaurant_core.dump, sealed-keys, argocd/secrets.json, jenkins/home/config.xml, jenkins/secrets, seaweedfs/s3.json, monitoring/.env, letsencrypt/live]
+  register: parts
+
+- name: Dừng nếu gói thiếu phần
+  ansible.builtin.assert:
+    that: item.stat.exists
+    fail_msg: "Gói sao lưu thiếu {{ item.item }}: gom cả 2 máy nguồn (backup.yml)"
+    quiet: true
+  loop: "{{ parts.results }}"
+  loop_control: {label: "{{ item.item }}"}

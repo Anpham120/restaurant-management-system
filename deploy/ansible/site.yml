@@ -1,0 +1,43 @@
+# Dựng lại toàn bộ hệ thống trên một máy Ubuntu 24.04 từ Git + gói sao lưu. Chạy lại bao nhiêu lần cũng được: dữ liệu chỉ
+# nạp khi đích còn trống, không bao giờ ghi đè database, Jenkins, chứng chỉ hay secret đang có.
+#   ansible-playbook site.yml
+- name: Dựng hệ thống Atlas Restaurant trên một máy
+  hosts: rms
+  become: true
+  vars:
+    restore_dir: /root/.rms-restore
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  tasks:
+    - name: Dựng
+      block:
+        - name: Kiểm tra trước và giải mã gói sao lưu
+          ansible.builtin.import_role: {name: bundle}
+        - name: Hệ điều hành, user, tường lửa, mã nguồn
+          ansible.builtin.import_role: {name: base}
+        - name: Swap và zram
+          ansible.builtin.import_role: {name: memory}
+        - name: Docker và Docker rootless cho Jenkins
+          ansible.builtin.import_role: {name: docker}
+        - name: SeaweedFS
+          ansible.builtin.import_role: {name: seaweedfs}
+        - name: nginx và chứng chỉ
+          ansible.builtin.import_role: {name: nginx}
+        - name: k3s
+          ansible.builtin.import_role: {name: k3s}
+        - name: Thành phần nền tảng (Helm)
+          ansible.builtin.import_role: {name: platform}
+        - name: Database và ứng dụng (Argo CD)
+          ansible.builtin.import_role: {name: app}
+        - name: Giám sát
+          ansible.builtin.import_role: {name: monitoring}
+        - name: Jenkins
+          ansible.builtin.import_role: {name: jenkins}
+        - name: Lịch sao lưu
+          ansible.builtin.import_role: {name: cron}
+      always:
+        - name: Xóa bản giải mã
+          ansible.builtin.file: {path: "{{ restore_dir }}", state: absent}
+
+- name: Kiểm tra sau khi dựng
+  ansible.builtin.import_playbook: verify.yml

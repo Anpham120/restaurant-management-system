@@ -1,0 +1,8 @@
+# Thêm khi chạy 1 máy (role jenkins của deploy/ansible ghi COMPOSE_FILE vào /opt/jenkins/.env): tiết kiệm RAM, hạ đỉnh lúc build.
+services:
+  jenkins:
+    environment:
+      JAVA_OPTS: "-Xms256m -Xmx768m -XX:+UseSerialGC"
+      # Các nhánh test của Jenkinsfile lần lượt giành khóa thay vì chạy cùng lúc (tối đa 2,5 GB + 1,5 GB)
+      RMS_TEST_TUAN_TU: "1"
+    mem_limit: 1280m

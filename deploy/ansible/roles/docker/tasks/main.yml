@@ -1,0 +1,105 @@
+- name: Khóa ký của kho Docker
+  ansible.builtin.get_url: {url: https://download.docker.com/linux/ubuntu/gpg, dest: /etc/apt/keyrings/docker.asc, mode: "0644"}
+
+- name: Kho Docker
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable"
+    filename: docker
+
+- name: Giới hạn log container
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: '{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}'
+    mode: "0644"
+    force: false
+
+- name: Docker
+  ansible.builtin.apt:
+    name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin, docker-ce-rootless-extras]
+    update_cache: true
+
+- name: Chạy Docker
+  ansible.builtin.systemd: {name: docker, enabled: true, state: started}
+
+- name: coder dùng Docker
+  ansible.builtin.user: {name: coder, groups: docker, append: true}
+
+# ---- rootless cho ci (docs/devops/JENKINS-ROOTLESS.md)
+- name: AppArmor cho rootlesskit (Ubuntu 24.04 chặn user namespace của user thường)
+  ansible.builtin.copy:
+    dest: /etc/apparmor.d/usr.bin.rootlesskit
+    mode: "0644"
+    content: |
+      abi <abi/4.0>,
+      include <tunables/global>
+
+      /usr/bin/rootlesskit flags=(unconfined) {
+        userns,
+
+        include if exists <local/usr.bin.rootlesskit>
+      }
+  register: aa
+
+- name: Nạp hồ sơ AppArmor
+  ansible.builtin.command: apparmor_parser -r /etc/apparmor.d/usr.bin.rootlesskit
+  when: aa.changed
+  changed_when: true
+
+- name: Thư mục cấu hình systemd của user
+  ansible.builtin.file: {path: /etc/systemd/system/user@.service.d, state: directory, mode: "0755"}
+
+- name: Cho systemd của user quản lý CPU, RAM
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/user@.service.d/delegate.conf
+    mode: "0644"
+    content: |
+      [Service]
+      # Docker rootless (user ci): cho phép giới hạn CPU, RAM, IO container (--cpus, --memory)
+      Delegate=cpu cpuset io memory pids
+  register: delegate
+
+- name: systemd đọc lại
+  ansible.builtin.systemd: {daemon_reload: true}
+  when: delegate.changed
+
+- name: Dịch vụ của ci chạy cả khi ci không đăng nhập
+  ansible.builtin.command: {cmd: loginctl enable-linger ci, creates: /var/lib/systemd/linger/ci}
+
+- name: Chờ phiên systemd của ci
+  ansible.builtin.wait_for: {path: "/run/user/{{ ci_uid }}/bus", timeout: 60}
+
+- name: Cấu hình Docker của ci
+  ansible.builtin.file: {path: "{{ item }}", state: directory, owner: ci, group: ci, mode: "0755"}
+  loop: [/home/ci/.config, /home/ci/.config/docker, /home/ci/rms-staging]
+
+- name: Giới hạn log container của ci
+  ansible.builtin.copy:
+    dest: /home/ci/.config/docker/daemon.json
+    content: '{"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}'
+    owner: ci
+    group: ci
+    mode: "0644"
+    force: false
+
+- name: Biến môi trường Docker của ci
+  ansible.builtin.blockinfile:
+    path: /home/ci/.bashrc
+    create: true
+    owner: ci
+    group: ci
+    mode: "0644"
+    block: |
+      export XDG_RUNTIME_DIR=/run/user/{{ ci_uid }}
+      export DOCKER_HOST=unix:///run/user/{{ ci_uid }}/docker.sock
+
+- name: Cài Docker rootless
+  ansible.builtin.command:
+    cmd: dockerd-rootless-setuptool.sh install
+    creates: /home/ci/.config/systemd/user/docker.service
+  become_user: ci
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ci_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ci_uid }}/bus"
+
+- name: Docker rootless đang chạy
+  ansible.builtin.wait_for: {path: "/run/user/{{ ci_uid }}/docker.sock", timeout: 60}

@@ -1,0 +1,33 @@
+# Giờ UTC, như 2 máy cũ (02:30, 02:35, 02:40 giờ Việt Nam)
+- name: Múi giờ UTC
+  community.general.timezone: {name: Etc/UTC}
+
+- name: Lịch của coder
+  ansible.builtin.cron:
+    name: "{{ item.name }}"
+    user: coder
+    minute: "{{ item.m }}"
+    hour: "{{ item.h }}"
+    weekday: "{{ item.d | default('*') }}"
+    job: "{{ item.job }}"
+  loop:
+    # chmod 640: để ACL cho ci (staging của pipeline) có hiệu lực
+    - {name: rms-backup-db, m: "30", h: "19", job: "{{ repo_dir }}/scripts/backup/backup-db.sh daily >> {{ backup_dir }}/backup.log 2>&1 && chmod 640 {{ backup_dir }}/daily-*.dump"}
+    - {name: rms-offsite, m: "35", h: "19", job: "{{ repo_dir }}/scripts/backup/offsite-backup.sh >> {{ backup_dir }}/backup.log 2>&1"}
+    - {name: rms-sealed-key, m: "40", h: "19", d: "6", job: "{{ repo_dir }}/scripts/backup/backup-sealed-key.sh >> {{ backup_dir }}/backup.log 2>&1"}
+    # Gói đầy đủ để dựng lại trên máy khác: mỗi tuần. Phải tự chép ra ngoài máy chủ
+    - {name: rms-bundle, m: "50", h: "19", d: "6", job: "sudo -n python3 {{ repo_dir }}/scripts/backup/backup-bundle.py --verify >> {{ backup_dir }}/backup.log 2>&1"}
+    - {name: rms-argocd-webhook, m: "*/5", h: "*", job: "{{ repo_dir }}/scripts/ops/argocd-webhook-metric.sh >> {{ backup_dir }}/argocd-webhook.log 2>&1"}
+
+- name: Bản sao lưu đầu tiên cho staging của pipeline
+  ansible.builtin.shell: |
+    set -euo pipefail
+    ls {{ backup_dir }}/daily-*.dump >/dev/null 2>&1 && exit 0
+    {{ repo_dir }}/scripts/backup/backup-db.sh daily
+    chmod 640 {{ backup_dir }}/daily-*.dump
+    echo tao-moi
+  args: {executable: /bin/bash}
+  become_user: coder
+  environment: {KUBECONFIG: /home/coder/.kube/config}
+  register: r
+  changed_when: "'tao-moi' in r.stdout"

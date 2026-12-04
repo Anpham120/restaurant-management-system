@@ -1,0 +1,41 @@
+- name: uid của coder
+  ansible.builtin.getent: {database: passwd, key: coder}
+
+- name: Biến môi trường và secret giám sát (không ghi đè)
+  ansible.builtin.copy:
+    src: "{{ restore_dir }}/monitoring/{{ item.src }}"
+    dest: "{{ repo_dir }}/deploy/monitoring/{{ item.dest }}"
+    remote_src: true
+    owner: coder
+    group: coder
+    mode: "{{ item.mode }}"
+    directory_mode: "0700"
+    force: false
+  loop:
+    - {src: .env, dest: .env, mode: "0600"}
+    - {src: secrets/, dest: secrets/, mode: "0600"}
+  no_log: true
+
+- name: Chọn cấu hình 1 máy và uid đọc secret
+  ansible.builtin.lineinfile:
+    path: "{{ repo_dir }}/deploy/monitoring/.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+  loop:
+    - {key: COMPOSE_FILE, value: "compose.yaml:compose.single.yaml"}
+    - {key: SECRETS_UID, value: "{{ getent_passwd.coder[1] }}"}
+    - {key: SECRETS_GID, value: "{{ getent_passwd.coder[2] }}"}
+  no_log: true
+
+- name: Chạy cụm giám sát
+  ansible.builtin.command: {cmd: docker compose up -d, chdir: "{{ repo_dir }}/deploy/monitoring"}
+  become_user: coder
+  register: r
+  changed_when: "'Started' in r.stderr or 'Created' in r.stderr"
+
+- name: Dịch vụ đồng bộ cấu hình
+  ansible.builtin.copy: {src: "{{ repo_dir }}/deploy/monitoring/sync/{{ item }}", dest: "/etc/systemd/system/{{ item }}", remote_src: true, mode: "0644"}
+  loop: [rms-monitoring-sync.service, rms-monitoring-sync.timer]
+
+- name: Bật đồng bộ mỗi 5 phút
+  ansible.builtin.systemd: {name: rms-monitoring-sync.timer, enabled: true, state: started, daemon_reload: true}

@@ -1,0 +1,8 @@
+# Phần khác khi chạy 1 máy. Bật bằng COMPOSE_FILE=compose.yaml:compose.single.yaml trong deploy/monitoring/.env
+# (role monitoring của deploy/ansible tự ghi).
+services:
+  prometheus:
+    command:
+      - --config.file=/etc/prometheus/prometheus-single.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.listen-address=127.0.0.1:9090
