@@ -22,9 +22,9 @@ configMapGenerator:
       - SPRING_FLYWAY_BASELINE_ON_MIGRATE=true
 images:
   - name: ghcr.io/anpham120/rms-app
-    newTag: 01e3e838480b1ca1f170f2ad77e6560b4c8ad53d
+    newTag: 42a77dac140c12dc78c8e82a374aa8d4005f0f76
   - name: ghcr.io/anpham120/rms-web
-    newTag: 01e3e838480b1ca1f170f2ad77e6560b4c8ad53d
+    newTag: 42a77dac140c12dc78c8e82a374aa8d4005f0f76
 # Staging nhỏ hơn: 1 bản app, 1 bản web, ổ DB 2 GiB
 patches:
   - target: {kind: Rollout, name: rms-app}
